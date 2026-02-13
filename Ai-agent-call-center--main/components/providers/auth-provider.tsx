@@ -2,260 +2,488 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react"
 import type { ReactNode } from "react"
-import { AGENT_SLUGS, PLAN_MONTHS, type AgentSlug, type SubscriptionPlan } from "@/lib/agents"
-import { defaultAgentSettings, type SettingValue } from "@/lib/agent-settings"
-
-type AgentConfiguration = {
-  apiKeys: ApiKey[]
-  settings: Record<string, SettingValue>
-}
-
-type ApiKeyUsageEntry = {
-  label: string
-  calls: number
-}
-
-export type ApiKey = {
-  id: string
-  label: string
-  description: string
-  permission: "read" | "write" | "admin"
-  value: string
-  createdAt: string
-  lastUsed: string
-  usage: ApiKeyUsageEntry[]
-}
-
-export type AgentSubscription = {
-  agent: AgentSlug
-  plan: SubscriptionPlan
-  startedAt: string
-  expiresAt: string
-}
-
-export type StoredUser = {
-  email: string
-  password: string
-  displayName?: string
-  subscriptions: AgentSubscription[]
-  agentConfigs: Record<AgentSlug, AgentConfiguration>
-}
+import type { User, UserRole } from "@/lib/types/user"
+import type { Company } from "@/lib/types/company"
+import type { Subscription, SubscriptionPlan } from "@/lib/types/subscription"
 
 type AuthResult = { success: true } | { success: false; error: string }
 
 type AuthContextValue = {
-  users: StoredUser[]
-  currentUser: StoredUser | null
+  users: User[]
+  companies: Company[]
+  subscriptions: Subscription[]
+  currentUser: User | null
+  currentCompany: Company | null
   isHydrated: boolean
   signIn: (email: string, password: string) => Promise<AuthResult>
-  signUp: (payload: Pick<StoredUser, "email" | "password" | "displayName">) => Promise<AuthResult>
+  signUp: (payload: { email: string; password: string; displayName?: string; role?: UserRole }) => Promise<AuthResult>
   signOut: () => void
-  subscribeToAgent: (slug: AgentSlug, plan: SubscriptionPlan) => AgentSubscription | null
-  unsubscribeFromAgent: (slug: AgentSlug) => void
-  updateAgentSettings: (slug: AgentSlug, updates: Record<string, SettingValue>) => void
-  generateApiKey: (slug: AgentSlug, label?: string) => ApiKey | null
-  rotateApiKey: (slug: AgentSlug, keyId: string) => void
-  revokeApiKey: (slug: AgentSlug, keyId: string) => void
+  createCompany: (companyData: Omit<Company, "id" | "createdAt" | "updatedAt" | "subscriptionId">) => Company | null
+  updateCompany: (companyId: string, updates: Partial<Company>) => void
+  subscribeCompany: (companyId: string, plan: SubscriptionPlan) => Subscription | null
+  updateSubscription: (subscriptionId: string, updates: Partial<Subscription>) => void
+  updateUser: (userId: string, updates: Partial<User>) => void
+  deleteUser: (userId: string) => void
+  createUser: (userData: Omit<User, "id" | "createdAt">) => User | null
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined)
-const USERS_KEY = "flow-users"
-const SESSION_KEY = "flow-session-email"
-
-const permissionVariants: ApiKey["permission"][] = ["read", "write", "admin"]
-const planVariants = Object.keys(PLAN_MONTHS) as SubscriptionPlan[]
-
-const createDefaultConfigs = (): Record<AgentSlug, AgentConfiguration> =>
-  AGENT_SLUGS.reduce((acc, slug) => {
-    acc[slug] = {
-      apiKeys: [],
-      settings: { ...(defaultAgentSettings[slug] ?? {}) },
-    }
-    return acc
-  }, {} as Record<AgentSlug, AgentConfiguration>)
+const USERS_KEY = "howsee-users"
+const COMPANIES_KEY = "howsee-companies"
+const SUBSCRIPTIONS_KEY = "howsee-subscriptions"
+const SESSION_KEY = "howsee-session-email"
 
 const nowIso = () => new Date().toISOString()
 
-const cloneDateAndAddMonths = (date: Date, months: number) => {
-  const copy = new Date(date)
-  copy.setMonth(copy.getMonth() + months)
-  return copy
-}
-
-const createSubscriptionRecord = (
-  agent: AgentSlug,
-  plan: SubscriptionPlan,
-  startedAt?: string,
-  expiresAt?: string
-): AgentSubscription => {
-  const start = startedAt ? new Date(startedAt) : new Date()
-  const end = expiresAt ? new Date(expiresAt) : cloneDateAndAddMonths(start, PLAN_MONTHS[plan] ?? 1)
-  return {
-    agent,
-    plan,
-    startedAt: start.toISOString(),
-    expiresAt: end.toISOString(),
+const generateId = () => {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) {
+    return crypto.randomUUID()
   }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
 }
 
-const generateUsageSamples = (): ApiKeyUsageEntry[] => [
-  { label: "24h", calls: Math.floor(Math.random() * 400) + 120 },
-  { label: "7d", calls: Math.floor(Math.random() * 1400) + 600 },
-  { label: "30d", calls: Math.floor(Math.random() * 4200) + 2400 },
-]
-
-const normalizeApiKeys = (rawKeys: unknown): ApiKey[] => {
-  if (!Array.isArray(rawKeys)) return []
-  return rawKeys
-    .map((key) => {
-      if (!key || typeof key !== "object") return null
-      const safeKey = key as Partial<ApiKey>
-      const permission = permissionVariants.includes((safeKey.permission as ApiKey["permission"]) ?? "read")
-        ? (safeKey.permission as ApiKey["permission"])
-        : "read"
-      const generatedId =
-        typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`
-      return {
-        id: safeKey.id ?? generatedId,
-        label: safeKey.label ?? "Imported key",
-        description: safeKey.description ?? "Migrated credential",
-        permission,
-        value: safeKey.value ?? generateKeyValue(),
-        createdAt: safeKey.createdAt ?? nowIso(),
-        lastUsed: safeKey.lastUsed ?? safeKey.createdAt ?? nowIso(),
-        usage: Array.isArray(safeKey.usage) && safeKey.usage.length
-          ? (safeKey.usage as ApiKeyUsageEntry[])
-          : generateUsageSamples(),
-      }
-    })
-    .filter(Boolean) as ApiKey[]
-}
-
-const normalizeAgentConfigs = (rawConfigs: unknown): Record<AgentSlug, AgentConfiguration> => {
-  const withDefaults = createDefaultConfigs()
-  if (!rawConfigs || typeof rawConfigs !== "object") {
-    return withDefaults
-  }
-  AGENT_SLUGS.forEach((slug) => {
-    const config = (rawConfigs as Record<string, AgentConfiguration>)[slug]
-    if (config) {
-      withDefaults[slug] = {
-        apiKeys: normalizeApiKeys(config.apiKeys),
-        settings: { ...withDefaults[slug].settings, ...(config.settings ?? {}) },
-      }
-    }
-  })
-  return withDefaults
-}
-
-const normalizeSubscriptions = (raw: unknown): AgentSubscription[] => {
-  if (!Array.isArray(raw)) return []
-  return raw
-    .map((entry) => {
-      if (typeof entry === "string" && AGENT_SLUGS.includes(entry as AgentSlug)) {
-        return createSubscriptionRecord(entry as AgentSlug, "monthly")
-      }
-      if (entry && typeof entry === "object" && "agent" in entry) {
-        const candidate = entry as Partial<AgentSubscription>
-        const agent = AGENT_SLUGS.includes(candidate.agent as AgentSlug)
-          ? (candidate.agent as AgentSlug)
-          : null
-        const plan = planVariants.includes(candidate.plan as SubscriptionPlan)
-          ? (candidate.plan as SubscriptionPlan)
-          : "monthly"
-        if (!agent) return null
-        return createSubscriptionRecord(agent, plan, candidate.startedAt, candidate.expiresAt)
-      }
-      return null
-    })
-    .filter(Boolean) as AgentSubscription[]
-}
-
-const normalizeUser = (raw: Partial<StoredUser>): StoredUser => {
-  const email = raw.email ?? "user@flow.ai"
+const normalizeUser = (raw: Partial<User>): User => {
+  const email = raw.email ?? "user@howsee.com"
   return {
+    id: raw.id ?? generateId(),
     email,
-    password: raw.password ?? "",
     displayName: raw.displayName ?? email.split("@")[0],
-    subscriptions: normalizeSubscriptions(raw.subscriptions),
-    agentConfigs: normalizeAgentConfigs(raw.agentConfigs),
+    role: raw.role ?? "user",
+    companyId: raw.companyId,
+    createdAt: raw.createdAt ?? nowIso(),
   }
 }
 
-const seedUser: StoredUser = normalizeUser({
-  email: "demo@flow.ai",
-  password: "flowdemo",
-  displayName: "Demo Ops",
-  subscriptions: [
-    createSubscriptionRecord("ai-call-center", "monthly"),
-    createSubscriptionRecord("hr", "six-month"),
-  ],
-  agentConfigs: createDefaultConfigs(),
+const normalizeCompany = (raw: Partial<Company>): Company => {
+  return {
+    id: raw.id ?? generateId(),
+    slug: raw.slug ?? raw.name?.toLowerCase().replace(/\s+/g, "-") ?? "company",
+    name: raw.name ?? "Company",
+    logo: raw.logo,
+    description: raw.description ?? "",
+    website: raw.website,
+    phone: raw.phone,
+    email: raw.email ?? "",
+    address: raw.address,
+    socialLinks: raw.socialLinks,
+    subscriptionId: raw.subscriptionId ?? "",
+    createdAt: raw.createdAt ?? nowIso(),
+    updatedAt: raw.updatedAt ?? nowIso(),
+  }
+}
+
+const createSubscription = (
+  companyId: string,
+  plan: SubscriptionPlan
+): Subscription => {
+  const now = new Date()
+  const endDate = new Date(now)
+  
+  // Set period end based on plan
+  if (plan === "starter" || plan === "professional") {
+    endDate.setMonth(endDate.getMonth() + 1) // Monthly
+  } else {
+    endDate.setFullYear(endDate.getFullYear() + 1) // Enterprise yearly
+  }
+
+  const limits = {
+    starter: { properties: 10, tours: 20 },
+    professional: { properties: 50, tours: 100 },
+    enterprise: { properties: Infinity, tours: Infinity },
+  }
+
+  return {
+    id: generateId(),
+    companyId,
+    plan,
+    status: "trial",
+    currentPeriodStart: now.toISOString(),
+    currentPeriodEnd: endDate.toISOString(),
+    cancelAtPeriodEnd: false,
+    propertiesUsed: 0,
+    toursUsed: 0,
+    propertiesLimit: limits[plan].properties,
+    toursLimit: limits[plan].tours,
+  }
+}
+
+// Seed data
+const seedAdmin: User = normalizeUser({
+  id: "admin-1",
+  email: "admin@howsee.com",
+  displayName: "Admin User",
+  role: "admin",
+  createdAt: nowIso(),
 })
 
-seedUser.agentConfigs["ai-call-center"].apiKeys = [
-  {
-    id: "seed-call-center",
-    label: "Production",
-    description: "Live voice assistant key",
-    permission: "write",
-    value: "sk_live_CC7F29A43B1",
-    createdAt: nowIso(),
-    lastUsed: nowIso(),
-    usage: generateUsageSamples(),
-  },
-]
+const seedCompanyUser: User = normalizeUser({
+  id: "company-user-1",
+  email: "company@howsee.com",
+  displayName: "Company User",
+  role: "company",
+  companyId: "company-1",
+  createdAt: nowIso(),
+})
 
-const generateKeyValue = () => {
-  const fragment = () => Math.random().toString(36).slice(2, 8)
-  return `sk_live_${fragment()}${fragment()}`.toUpperCase()
-}
+// Additional mock companies
+const seedCompany2User: User = normalizeUser({
+  id: "company-user-2",
+  email: "luxury@howsee.com",
+  displayName: "Luxury Homes Agent",
+  role: "company",
+  companyId: "company-2",
+  createdAt: nowIso(),
+})
+
+const seedCompany3User: User = normalizeUser({
+  id: "company-user-3",
+  email: "coastal@howsee.com",
+  displayName: "Coastal Properties Agent",
+  role: "company",
+  companyId: "company-3",
+  createdAt: nowIso(),
+})
+
+const seedCompany4User: User = normalizeUser({
+  id: "company-user-4",
+  email: "urban@howsee.com",
+  displayName: "Urban Living Agent",
+  role: "company",
+  companyId: "company-4",
+  createdAt: nowIso(),
+})
+
+// Additional mock users for testing
+const mockUser1: User = normalizeUser({
+  id: "mock-user-1",
+  email: "john.doe@example.com",
+  displayName: "John Doe",
+  role: "user",
+  createdAt: nowIso(),
+})
+
+const mockUser2: User = normalizeUser({
+  id: "mock-user-2",
+  email: "sarah.smith@example.com",
+  displayName: "Sarah Smith",
+  role: "user",
+  createdAt: nowIso(),
+})
+
+const mockUser3: User = normalizeUser({
+  id: "mock-user-3",
+  email: "michael.brown@example.com",
+  displayName: "Michael Brown",
+  role: "user",
+  createdAt: nowIso(),
+})
+
+const mockUser4: User = normalizeUser({
+  id: "mock-user-4",
+  email: "emily.johnson@example.com",
+  displayName: "Emily Johnson",
+  role: "user",
+  createdAt: nowIso(),
+})
+
+const mockUser5: User = normalizeUser({
+  id: "mock-user-5",
+  email: "david.wilson@example.com",
+  displayName: "David Wilson",
+  role: "user",
+  createdAt: nowIso(),
+})
+
+const mockAdmin2: User = normalizeUser({
+  id: "admin-2",
+  email: "admin2@howsee.com",
+  displayName: "Admin User 2",
+  role: "admin",
+  createdAt: nowIso(),
+})
+
+const mockCompanyUser5: User = normalizeUser({
+  id: "company-user-5",
+  email: "construction@howsee.com",
+  displayName: "Construction Company Agent",
+  role: "company",
+  companyId: "company-1",
+  createdAt: nowIso(),
+})
+
+const mockCompanyUser6: User = normalizeUser({
+  id: "company-user-6",
+  email: "developer@howsee.com",
+  displayName: "Real Estate Developer",
+  role: "company",
+  companyId: "company-2",
+  createdAt: nowIso(),
+})
+
+const seedCompany: Company = normalizeCompany({
+  id: "company-1",
+  slug: "demo-realty",
+  name: "Demo Realty",
+  description: "وكالة عقارية رائدة متخصصة في العقارات الفاخرة وخدمة استثنائية",
+  email: "info@demorealty.iq",
+  phone: "+96478000000001",
+  website: "https://demorealty.iq",
+  address: {
+    street: "شارع الكرادة الداخلية",
+    city: "بغداد",
+    state: "بغداد",
+    zip: "10001",
+    country: "العراق",
+  },
+  socialLinks: {
+    facebook: "https://facebook.com/demorealty",
+    instagram: "https://instagram.com/demorealty",
+    linkedin: "https://linkedin.com/company/demorealty",
+  },
+  subscriptionId: "sub-1",
+})
+
+const seedCompany2: Company = normalizeCompany({
+  id: "company-2",
+  slug: "luxury-homes-group",
+  name: "Luxury Homes Group",
+  description: "خدمات عقارية متميزة للعملاء المميزين. متخصصون في العقارات السكنية عالية الجودة",
+  email: "contact@luxuryhomes.iq",
+  phone: "+96478000000002",
+  website: "https://luxuryhomes.iq",
+  address: {
+    street: "منطقة المنصور",
+    city: "بغداد",
+    state: "بغداد",
+    zip: "10003",
+    country: "العراق",
+  },
+  socialLinks: {
+    facebook: "https://facebook.com/luxuryhomes",
+    instagram: "https://instagram.com/luxuryhomes",
+    linkedin: "https://linkedin.com/company/luxuryhomes",
+  },
+  subscriptionId: "sub-2",
+})
+
+const seedCompany3: Company = normalizeCompany({
+  id: "company-3",
+  slug: "coastal-properties",
+  name: "Coastal Properties",
+  description: "شريكك الموثوق للعقارات المطلة على الشاطئ والمياه. اختبر الحياة الساحلية بأفضل ما يمكن",
+  email: "info@coastalproperties.iq",
+  phone: "+96478000000003",
+  website: "https://coastalproperties.iq",
+  address: {
+    street: "شارع الكورنيش",
+    city: "البصرة",
+    state: "البصرة",
+    zip: "61001",
+    country: "العراق",
+  },
+  socialLinks: {
+    facebook: "https://facebook.com/coastalproperties",
+    instagram: "https://instagram.com/coastalproperties",
+  },
+  subscriptionId: "sub-3",
+})
+
+const seedCompany4: Company = normalizeCompany({
+  id: "company-4",
+  slug: "urban-living-realty",
+  name: "Urban Living Realty",
+  description: "عقارات حضرية حديثة في قلب المدينة. ابحث عن منزلك المثالي في وسط المدينة أو عقار استثماري",
+  email: "hello@urbanliving.iq",
+  phone: "+96478000000004",
+  website: "https://urbanliving.iq",
+  address: {
+    street: "شارع السعدون",
+    city: "بغداد",
+    state: "بغداد",
+    zip: "10005",
+    country: "العراق",
+  },
+  socialLinks: {
+    facebook: "https://facebook.com/urbanliving",
+    linkedin: "https://linkedin.com/company/urbanliving",
+  },
+  subscriptionId: "sub-4",
+})
+
+const seedSubscription = createSubscription("company-1", "professional")
+seedSubscription.status = "active"
+seedSubscription.id = "sub-1"
+
+const seedSubscription2 = createSubscription("company-2", "professional")
+seedSubscription2.status = "active"
+seedSubscription2.id = "sub-2"
+
+const seedSubscription3 = createSubscription("company-3", "professional")
+seedSubscription3.status = "active"
+seedSubscription3.id = "sub-3"
+
+const seedSubscription4 = createSubscription("company-4", "professional")
+seedSubscription4.status = "active"
+seedSubscription4.id = "sub-4"
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [users, setUsers] = useState<StoredUser[]>([])
+  const [users, setUsers] = useState<User[]>([])
+  const [companies, setCompanies] = useState<Company[]>([])
+  const [subscriptions, setSubscriptions] = useState<Subscription[]>([])
   const [sessionEmail, setSessionEmail] = useState<string | null>(null)
   const [isHydrated, setIsHydrated] = useState(false)
 
+  // Initialize from localStorage
   useEffect(() => {
     if (typeof window === "undefined") return
+
+    // Load users
     const storedUsers = window.localStorage.getItem(USERS_KEY)
     if (storedUsers) {
       try {
         const parsed: unknown = JSON.parse(storedUsers)
         const normalized = Array.isArray(parsed)
-          ? (parsed as Partial<StoredUser>[]).map((user) => normalizeUser(user))
-          : []
-        setUsers(normalized.length ? normalized : [seedUser])
+          ? (parsed as Partial<User>[]).map((user) => normalizeUser(user))
+          : [seedAdmin, seedCompanyUser]
+        // Ensure seed users exist
+        const seedUsers = [
+          seedAdmin, 
+          seedCompanyUser, 
+          seedCompany2User, 
+          seedCompany3User, 
+          seedCompany4User,
+          mockUser1,
+          mockUser2,
+          mockUser3,
+          mockUser4,
+          mockUser5,
+          mockAdmin2,
+          mockCompanyUser5,
+          mockCompanyUser6,
+        ]
+        const finalUsers = [...normalized]
+        seedUsers.forEach(seedUser => {
+          if (!finalUsers.some(u => u.email === seedUser.email)) {
+            finalUsers.push(seedUser)
+          }
+        })
+        setUsers(finalUsers.length ? finalUsers : seedUsers)
       } catch {
-        setUsers([seedUser])
+        setUsers([
+          seedAdmin, 
+          seedCompanyUser, 
+          seedCompany2User, 
+          seedCompany3User, 
+          seedCompany4User,
+          mockUser1,
+          mockUser2,
+          mockUser3,
+          mockUser4,
+          mockUser5,
+          mockAdmin2,
+          mockCompanyUser5,
+          mockCompanyUser6,
+        ])
       }
     } else {
-      setUsers([seedUser])
+      setUsers([
+        seedAdmin, 
+        seedCompanyUser, 
+        seedCompany2User, 
+        seedCompany3User, 
+        seedCompany4User,
+        mockUser1,
+        mockUser2,
+        mockUser3,
+        mockUser4,
+        mockUser5,
+        mockAdmin2,
+        mockCompanyUser5,
+        mockCompanyUser6,
+      ])
     }
 
+    // Load companies
+    const storedCompanies = window.localStorage.getItem(COMPANIES_KEY)
+    if (storedCompanies) {
+      try {
+        const parsed: unknown = JSON.parse(storedCompanies)
+        const normalized = Array.isArray(parsed)
+          ? (parsed as Partial<Company>[]).map((company) => normalizeCompany(company))
+          : [seedCompany, seedCompany2, seedCompany3, seedCompany4]
+        const seedCompanies = [seedCompany, seedCompany2, seedCompany3, seedCompany4]
+        const finalCompanies = [...normalized]
+        seedCompanies.forEach(seedComp => {
+          if (!finalCompanies.some(c => c.id === seedComp.id)) {
+            finalCompanies.push(seedComp)
+          }
+        })
+        setCompanies(finalCompanies.length ? finalCompanies : seedCompanies)
+      } catch {
+        setCompanies([seedCompany, seedCompany2, seedCompany3, seedCompany4])
+      }
+    } else {
+      setCompanies([seedCompany, seedCompany2, seedCompany3, seedCompany4])
+    }
+
+    // Load subscriptions
+    const storedSubscriptions = window.localStorage.getItem(SUBSCRIPTIONS_KEY)
+    if (storedSubscriptions) {
+      try {
+        const parsed: unknown = JSON.parse(storedSubscriptions)
+        const seedSubs = [seedSubscription, seedSubscription2, seedSubscription3, seedSubscription4]
+        const normalized = Array.isArray(parsed) ? (parsed as Subscription[]) : seedSubs
+        const finalSubs = [...normalized]
+        seedSubs.forEach(seedSub => {
+          if (!finalSubs.some(s => s.id === seedSub.id)) {
+            finalSubs.push(seedSub)
+          }
+        })
+        setSubscriptions(finalSubs.length ? finalSubs : seedSubs)
+      } catch {
+        setSubscriptions([seedSubscription, seedSubscription2, seedSubscription3, seedSubscription4])
+      }
+    } else {
+      setSubscriptions([seedSubscription, seedSubscription2, seedSubscription3, seedSubscription4])
+    }
+
+    // Load session
     const storedSession = window.sessionStorage.getItem(SESSION_KEY)
     setSessionEmail(storedSession)
     setIsHydrated(true)
   }, [])
 
+  // Persist to localStorage
   useEffect(() => {
     if (!isHydrated || typeof window === "undefined") return
     window.localStorage.setItem(USERS_KEY, JSON.stringify(users))
   }, [users, isHydrated])
 
-  const currentUser = useMemo(() => users.find((user) => user.email === sessionEmail) ?? null, [
-    users,
-    sessionEmail,
-  ])
+  useEffect(() => {
+    if (!isHydrated || typeof window === "undefined") return
+    window.localStorage.setItem(COMPANIES_KEY, JSON.stringify(companies))
+  }, [companies, isHydrated])
 
-  const updateUserList = useCallback((updater: (prev: StoredUser[]) => StoredUser[]) => {
-    setUsers((prev) => updater(prev))
-  }, [])
+  useEffect(() => {
+    if (!isHydrated || typeof window === "undefined") return
+    window.localStorage.setItem(SUBSCRIPTIONS_KEY, JSON.stringify(subscriptions))
+  }, [subscriptions, isHydrated])
+
+  const currentUser = useMemo(
+    () => users.find((user) => user.email === sessionEmail) ?? null,
+    [users, sessionEmail]
+  )
+
+  const currentCompany = useMemo(() => {
+    if (!currentUser?.companyId) return null
+    return companies.find((company) => company.id === currentUser.companyId) ?? null
+  }, [currentUser, companies])
 
   const signIn = useCallback(
     async (email: string, password: string): Promise<AuthResult> => {
+      // For MVP, accept any password (will be replaced with real auth)
       const matched = users.find((user) => user.email.toLowerCase() === email.toLowerCase())
-      if (!matched || matched.password !== password) {
+      if (!matched) {
         return { success: false, error: "Invalid credentials" }
       }
       setSessionEmail(matched.email)
@@ -272,26 +500,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       email,
       password,
       displayName,
-    }: Pick<StoredUser, "email" | "password" | "displayName">): Promise<AuthResult> => {
+      role = "user",
+    }: {
+      email: string
+      password: string
+      displayName?: string
+      role?: UserRole
+    }): Promise<AuthResult> => {
       const exists = users.some((user) => user.email.toLowerCase() === email.toLowerCase())
       if (exists) {
         return { success: false, error: "Account already exists" }
       }
       const newUser = normalizeUser({
         email,
-        password,
         displayName: displayName || email.split("@")[0],
-        subscriptions: [],
-        agentConfigs: createDefaultConfigs(),
+        role,
       })
-      updateUserList((prev) => [...prev, newUser])
+      setUsers((prev) => [...prev, newUser])
       setSessionEmail(email)
       if (typeof window !== "undefined") {
         window.sessionStorage.setItem(SESSION_KEY, email)
       }
       return { success: true }
     },
-    [updateUserList, users]
+    [users]
   )
 
   const signOut = useCallback(() => {
@@ -301,185 +533,140 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
-  const subscribeToAgent = useCallback(
-    (slug: AgentSlug, plan: SubscriptionPlan): AgentSubscription | null => {
-      if (!currentUser) return null
-      let created: AgentSubscription | null = null
-      updateUserList((prev) =>
-        prev.map((user) => {
-          if (user.email !== currentUser.email) return user
-          const record = createSubscriptionRecord(slug, plan)
-          created = record
-          const existingIndex = user.subscriptions.findIndex((sub) => sub.agent === slug)
-          const nextSubscriptions = existingIndex >= 0
-            ? user.subscriptions.map((sub, index) => (index === existingIndex ? record : sub))
-            : [...user.subscriptions, record]
-          return { ...user, subscriptions: nextSubscriptions }
-        })
-      )
-      return created
+  const createCompany = useCallback(
+    (companyData: Omit<Company, "id" | "createdAt" | "updatedAt" | "subscriptionId">): Company | null => {
+      if (!currentUser || currentUser.role !== "admin") return null
+
+      const newCompany = normalizeCompany({
+        ...companyData,
+        subscriptionId: "", // Will be set when subscription is created
+      })
+      setCompanies((prev) => [...prev, newCompany])
+      return newCompany
     },
-    [currentUser, updateUserList]
+    [currentUser]
   )
 
-  const unsubscribeFromAgent = useCallback(
-    (slug: AgentSlug) => {
+  const updateCompany = useCallback(
+    (companyId: string, updates: Partial<Company>) => {
       if (!currentUser) return
-      updateUserList((prev) =>
-        prev.map((user) =>
-          user.email === currentUser.email
-            ? { ...user, subscriptions: user.subscriptions.filter((sub) => sub.agent !== slug) }
-            : user
+      // Only admin or company owner can update
+      if (currentUser.role !== "admin" && currentUser.companyId !== companyId) return
+
+      setCompanies((prev) =>
+        prev.map((company) =>
+          company.id === companyId
+            ? { ...company, ...updates, updatedAt: nowIso() }
+            : company
         )
       )
     },
-    [currentUser, updateUserList]
+    [currentUser]
   )
 
-  const updateAgentSettings = useCallback(
-    (slug: AgentSlug, updates: Record<string, SettingValue>) => {
-      if (!currentUser) return
-      updateUserList((prev) =>
-        prev.map((user) => {
-          if (user.email !== currentUser.email) return user
-          const agentConfig = user.agentConfigs[slug] ?? { apiKeys: [], settings: {} }
-          return {
-            ...user,
-            agentConfigs: {
-              ...user.agentConfigs,
-              [slug]: {
-                ...agentConfig,
-                settings: { ...agentConfig.settings, ...updates },
-              },
-            },
-          }
-        })
+  const subscribeCompany = useCallback(
+    (companyId: string, plan: SubscriptionPlan): Subscription | null => {
+      if (!currentUser || currentUser.role !== "admin") return null
+
+      const newSubscription = createSubscription(companyId, plan)
+      newSubscription.status = "active"
+      setSubscriptions((prev) => [...prev, newSubscription])
+
+      // Update company with subscription ID
+      setCompanies((prev) =>
+        prev.map((company) =>
+          company.id === companyId ? { ...company, subscriptionId: newSubscription.id } : company
+        )
+      )
+
+      return newSubscription
+    },
+    [currentUser]
+  )
+
+  const updateSubscription = useCallback(
+    (subscriptionId: string, updates: Partial<Subscription>) => {
+      if (!currentUser || currentUser.role !== "admin") return
+      setSubscriptions((prev) =>
+        prev.map((sub) => (sub.id === subscriptionId ? { ...sub, ...updates } : sub))
       )
     },
-    [currentUser, updateUserList]
+    [currentUser]
   )
 
-  const generateApiKey = useCallback(
-    (slug: AgentSlug, label?: string): ApiKey | null => {
-      if (!currentUser) return null
-      const createdAt = nowIso()
-      const generatedId =
-        typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}${Math.random()}`
-      const permission = permissionVariants[Math.floor(Math.random() * permissionVariants.length)]
-      const newKey: ApiKey = {
-        id: generatedId,
-        label: label || "New Key",
-        description: "Created from dashboard",
-        permission,
-        value: generateKeyValue(),
-        createdAt,
-        lastUsed: createdAt,
-        usage: generateUsageSamples(),
+  const updateUser = useCallback(
+    (userId: string, updates: Partial<User>) => {
+      if (!currentUser || currentUser.role !== "admin") return
+      setUsers((prev) =>
+        prev.map((user) => (user.id === userId ? { ...user, ...updates } : user))
+      )
+    },
+    [currentUser]
+  )
+
+  const deleteUser = useCallback(
+    (userId: string) => {
+      if (!currentUser || currentUser.role !== "admin") return
+      if (userId === currentUser.id) {
+        alert("You cannot delete your own account")
+        return
       }
-      updateUserList((prev) =>
-        prev.map((user) => {
-          if (user.email !== currentUser.email) return user
-          const agentConfig = user.agentConfigs[slug] ?? { apiKeys: [], settings: {} }
-          return {
-            ...user,
-            agentConfigs: {
-              ...user.agentConfigs,
-              [slug]: {
-                ...agentConfig,
-                apiKeys: [...agentConfig.apiKeys, newKey],
-              },
-            },
-          }
-        })
-      )
-      return newKey
+      setUsers((prev) => prev.filter((user) => user.id !== userId))
     },
-    [currentUser, updateUserList]
+    [currentUser]
   )
 
-  const revokeApiKey = useCallback(
-    (slug: AgentSlug, keyId: string) => {
-      if (!currentUser) return
-      updateUserList((prev) =>
-        prev.map((user) => {
-          if (user.email !== currentUser.email) return user
-          const agentConfig = user.agentConfigs[slug]
-          if (!agentConfig) return user
-          return {
-            ...user,
-            agentConfigs: {
-              ...user.agentConfigs,
-              [slug]: { ...agentConfig, apiKeys: agentConfig.apiKeys.filter((key) => key.id !== keyId) },
-            },
-          }
-        })
-      )
-    },
-    [currentUser, updateUserList]
-  )
+  const createUser = useCallback(
+    (userData: Omit<User, "id" | "createdAt">): User | null => {
+      if (!currentUser || currentUser.role !== "admin") return null
 
-  const rotateApiKey = useCallback(
-    (slug: AgentSlug, keyId: string) => {
-      if (!currentUser) return
-      updateUserList((prev) =>
-        prev.map((user) => {
-          if (user.email !== currentUser.email) return user
-          const agentConfig = user.agentConfigs[slug]
-          if (!agentConfig) return user
-          return {
-            ...user,
-            agentConfigs: {
-              ...user.agentConfigs,
-              [slug]: {
-                ...agentConfig,
-                apiKeys: agentConfig.apiKeys.map((key) =>
-                  key.id === keyId
-                    ? {
-                        ...key,
-                        value: generateKeyValue(),
-                        createdAt: nowIso(),
-                        lastUsed: nowIso(),
-                        usage: generateUsageSamples(),
-                      }
-                    : key
-                ),
-              },
-            },
-          }
-        })
-      )
+      const newUser = normalizeUser({
+        ...userData,
+        createdAt: nowIso(),
+      })
+
+      setUsers((prev) => [...prev, newUser])
+      return newUser
     },
-    [currentUser, updateUserList]
+    [currentUser]
   )
 
   const value = useMemo<AuthContextValue>(
     () => ({
       users,
+      companies,
+      subscriptions,
       currentUser,
+      currentCompany,
       isHydrated,
       signIn,
       signUp,
       signOut,
-      subscribeToAgent,
-      unsubscribeFromAgent,
-      updateAgentSettings,
-      generateApiKey,
-      rotateApiKey,
-      revokeApiKey,
+      createCompany,
+      updateCompany,
+      subscribeCompany,
+      updateSubscription,
+      updateUser,
+      deleteUser,
+      createUser,
     }),
     [
-      currentUser,
-      generateApiKey,
-      rotateApiKey,
-      isHydrated,
-      revokeApiKey,
-      signIn,
-      signOut,
-      signUp,
-      subscribeToAgent,
-      unsubscribeFromAgent,
-      updateAgentSettings,
       users,
+      companies,
+      subscriptions,
+      currentUser,
+      currentCompany,
+      isHydrated,
+      signIn,
+      signUp,
+      signOut,
+      createCompany,
+      updateCompany,
+      subscribeCompany,
+      updateSubscription,
+      updateUser,
+      deleteUser,
+      createUser,
     ]
   )
 

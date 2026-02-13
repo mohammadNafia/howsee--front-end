@@ -1,12 +1,6 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import dynamic from "next/dynamic"
-
-const Spline = dynamic(
-  () => import("@splinetool/react-spline"),
-  { ssr: false }
-)
 
 interface SplineWrapperProps {
   scene: string
@@ -15,12 +9,25 @@ interface SplineWrapperProps {
 
 export default function SplineWrapper({ scene, className }: SplineWrapperProps) {
   const [mounted, setMounted] = useState(false)
+  const [SplineComponent, setSplineComponent] = useState<React.ComponentType<any> | null>(null)
 
   useEffect(() => {
-    setMounted(true)
+    // Only load on client side
+    if (typeof window !== "undefined") {
+      setMounted(true)
+      // Dynamically import Spline only on client
+      import("@splinetool/react-spline")
+        .then((mod) => {
+          setSplineComponent(() => mod.default)
+        })
+        .catch((err) => {
+          console.error("Failed to load Spline:", err)
+        })
+    }
   }, [])
 
-  if (!mounted) {
+  // Don't render Spline during SSR or before component is loaded
+  if (!mounted || typeof window === "undefined" || !SplineComponent) {
     return (
       <div className={`flex h-full w-full items-center justify-center bg-muted ${className || ""}`}>
         <div className="text-muted-foreground">Loading 3D model...</div>
@@ -30,7 +37,7 @@ export default function SplineWrapper({ scene, className }: SplineWrapperProps) 
 
   return (
     <div className={`relative h-full w-full ${className || ""}`}>
-      <Spline scene={scene} className="h-full w-full" />
+      <SplineComponent scene={scene} className="h-full w-full" />
     </div>
   )
 }

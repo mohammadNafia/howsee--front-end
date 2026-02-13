@@ -139,7 +139,7 @@ export function AuthScreen({ initialMode }: { initialMode: AuthMode }) {
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@flow.ai"
+                    placeholder="you@howsee.com"
                   />
                 </div>
                 {!isSignIn && (
@@ -152,7 +152,7 @@ export function AuthScreen({ initialMode }: { initialMode: AuthMode }) {
                       type="text"
                       value={displayName}
                       onChange={(e) => setDisplayName(e.target.value)}
-                      placeholder="Flow Operator"
+                      placeholder="Your Name"
                     />
                   </div>
                 )}

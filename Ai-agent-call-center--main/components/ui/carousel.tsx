@@ -45,8 +45,11 @@ export function Carousel({ children, className, autoplay = true, interval = 6000
     >
       <div className="overflow-hidden rounded-3xl border border-white/10 bg-black/20 shadow-2xl">
         <div
-          className="flex transition-transform duration-700 ease-[cubic-bezier(0.4,0,0.2,1)]"
-          style={{ transform: `translateX(-${currentIndex * 100}%)` }}
+          className="flex transition-transform duration-700 ease-in-out"
+          style={{ 
+            transform: `translateX(-${currentIndex * 100}%)`,
+            transitionTimingFunction: 'cubic-bezier(0.4, 0, 0.2, 1)'
+          }}
         >
           {childrenArray.map((child, index) => (
             <div key={index} className="min-w-full">

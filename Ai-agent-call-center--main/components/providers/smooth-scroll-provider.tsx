@@ -35,7 +35,6 @@ export function SmoothScrollProvider({ children }: { children: ReactNode }) {
       lerp: 0.08,
       duration: 1.15,
       smoothWheel: true,
-      smoothTouch: false,
       touchMultiplier: 1.25,
       syncTouch: true,
     })

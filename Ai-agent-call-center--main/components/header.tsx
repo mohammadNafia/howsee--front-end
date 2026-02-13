@@ -2,6 +2,7 @@
 
 import { useState } from "react"
 import Link from "next/link"
+import Image from "next/image"
 import { usePathname, useRouter } from "next/navigation"
 import { Menu, X } from "lucide-react"
 import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler"
@@ -22,13 +23,19 @@ export default function Header() {
 
   const navLinks = [
     { href: "/", label: dictionary.nav.home },
-    { href: "/features", label: dictionary.nav.features },
+    { href: "/marketplace", label: "Marketplace" },
     { href: "/pricing", label: dictionary.nav.pricing },
-    { href: "/docs", label: dictionary.nav.docs },
   ]
 
+  const getDashboardLink = () => {
+    if (!currentUser) return "/signin"
+    if (currentUser.role === "admin") return "/admin/dashboard"
+    if (currentUser.role === "company") return "/company/dashboard"
+    return "/signin"
+  }
+
   const primaryCta = isAuthenticated ? dictionary.nav.dashboards : dictionary.nav.signIn
-  const primaryHref = isAuthenticated ? "/dashboard/ai-call-center" : "/signin"
+  const primaryHref = isAuthenticated ? getDashboardLink() : "/signin"
 
   const handleCta = () => {
     router.push(primaryHref)
@@ -39,8 +46,8 @@ export default function Header() {
     router.push("/")
   }
 
-  const initial = currentUser?.displayName?.[0] ?? currentUser?.email?.[0] ?? "F"
-  const dashLink = currentUser?.subscriptions[0]?.agent ?? "ai-call-center"
+  const initial = currentUser?.displayName?.[0] ?? currentUser?.email?.[0] ?? "V"
+  const dashLink = getDashboardLink()
 
   const handleMobileCta = () => {
     handleCta()
@@ -50,10 +57,15 @@ export default function Header() {
   return (
     <header className="sticky top-0 z-50 w-full border-b border-border/40 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
       <div className="container flex h-16 items-center justify-between px-4">
-        <Link href="/" className="flex items-center space-x-2">
-          <span className="bg-gradient-to-r from-white to-gray-400 bg-clip-text text-2xl font-bold text-transparent">
-            Flow
-          </span>
+        <Link href="/" className="flex items-center space-x-3">
+          <Image
+            src="/logo.png"
+            alt="HOWSEE"
+            width={120}
+            height={40}
+            className="h-8 w-auto object-contain"
+            priority
+          />
         </Link>
 
         <nav className="hidden items-center space-x-6 md:flex">
@@ -80,7 +92,7 @@ export default function Header() {
           ) : (
             <div className="hidden items-center gap-3 md:flex">
               <button
-                onClick={() => router.push(`/dashboard/${dashLink}`)}
+                onClick={() => router.push(dashLink)}
                 className="flex items-center gap-2 rounded-full border border-border bg-muted px-4 py-1 text-sm text-foreground transition hover:border-primary/40 hover:bg-muted/70"
               >
                 <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-primary/40 to-transparent text-sm font-semibold text-foreground">
@@ -126,7 +138,7 @@ export default function Header() {
               <div className="space-y-3">
                 <button
                   onClick={() => {
-                    router.push(`/dashboard/${dashLink}`)
+                    router.push(dashLink)
                     setMobileMenuOpen(false)
                   }}
                   className="flex items-center gap-3 rounded-2xl border border-border bg-muted px-4 py-3 text-left text-foreground"

@@ -23,6 +23,16 @@ const config: Config = {
         primary: {
           DEFAULT: "hsl(var(--primary))",
           foreground: "hsl(var(--primary-foreground))",
+          50: "#e6f7f2",
+          100: "#b3e6d1",
+          200: "#80d5b0",
+          300: "#4dc48f",
+          400: "#1ab36e",
+          500: "#019966",
+          600: "#017a52",
+          700: "#015b3d",
+          800: "#003d29",
+          900: "#001e14",
         },
         secondary: {
           DEFAULT: "hsl(var(--secondary))",

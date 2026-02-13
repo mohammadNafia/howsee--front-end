@@ -27,7 +27,7 @@ type LanguageContextValue = {
 const LanguageContext = createContext<LanguageContextValue | undefined>(
   undefined
 );
-const STORAGE_KEY = "flow-language";
+const STORAGE_KEY = "howsee-language";
 
 function resolveValue(key: string, dictionary: Dictionary): unknown {
   return key.split(".").reduce((acc: unknown, segment) => {
@@ -57,7 +57,7 @@ export function LanguageProvider({ children }: { children: ReactNode }) {
   }, [language]);
 
   const dictionary = translations[language];
-  const dir = language === "ar" ? "rtl" : "ltr";
+  const dir: "ltr" | "rtl" = language === "ar" ? "rtl" : "ltr";
 
   const t = useCallback(
     (key: string) => {

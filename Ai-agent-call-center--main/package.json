@@ -1,5 +1,5 @@
 {
-  "name": "flow",
+  "name": "howsee",
   "version": "0.1.0",
   "private": true,
   "scripts": {
@@ -18,7 +18,7 @@
     "framer-motion": "^11.3.0",
     "lenis": "^1.3.15",
     "lucide-react": "^0.427.0",
-    "next": "^14.2.18",
+    "next": "^16.1.6",
     "next-themes": "^0.3.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
@@ -31,10 +31,17 @@
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
     "autoprefixer": "^10.4.19",
-    "eslint": "^8.57.1",
-    "eslint-config-next": "^14.2.18",
+    "eslint": "^10.0.0",
+    "eslint-config-next": "^16.1.6",
     "postcss": "^8.4.39",
     "tailwindcss": "^3.4.4",
     "typescript": "^5.5.3"
+  },
+  "overrides": {
+    "connect": "^3.7.0",
+    "marked": "^11.0.0",
+    "highlight.js": "^11.9.0",
+    "ws": "^8.18.0",
+    "qs": "^6.13.0"
   }
 }
